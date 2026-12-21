@@ -33,19 +33,23 @@
 
 ## Установка
 
-Готовых сборок пока нет, программу нужно собрать:
+1. Скачайте архив со страницы [Releases](https://github.com/eliseiv/synapse-lite/releases/latest) и распакуйте в постоянную папку.
+2. Закройте Razer Synapse: две программы будут мешать друг другу.
+3. Запустите `synapse-lite.exe`. Значок появится в трее, повторный запуск откроет окно настроек. Автозапуск включается в меню значка: «Запускать с Windows».
 
-1. Установите [Rust](https://rustup.rs) и компоненты C++ из Visual Studio Build Tools.
-2. Соберите проект:
+Программа не подписана, поэтому Windows может показать предупреждение SmartScreen: «Подробнее» → «Выполнить в любом случае».
 
-   ```powershell
-   git clone https://github.com/eliseiv/synapse-lite
-   cd synapse-lite
-   cargo build --release
-   ```
+### Сборка из исходников
 
-3. Закройте Razer Synapse: две программы будут мешать друг другу.
-4. Запустите `target\release\synapse-lite.exe`. Значок появится в трее, повторный запуск откроет окно настроек. Автозапуск включается в меню значка: «Запускать с Windows».
+Нужны [Rust](https://rustup.rs) и компоненты C++ из Visual Studio Build Tools.
+
+```powershell
+git clone https://github.com/eliseiv/synapse-lite
+cd synapse-lite
+cargo build --release
+```
+
+Программы появятся в `target\release`.
 
 ### Температура процессора
 
@@ -53,7 +57,7 @@
 
 ```powershell
 winget install namazso.PawnIO
-target\release\synapse-sensor.exe install     # от имени администратора
+synapse-sensor.exe install     # от имени администратора
 ```
 
 Служба только читает температуру. Удалить её можно командой `synapse-sensor.exe uninstall`. Самой программе права администратора не нужны.
