@@ -1,0 +1,29 @@
+# Rust build output
+/target*/
+
+# Python
+__pycache__/
+*.pyc
+
+# Editor, OS and tool files
+/.claude/
+/.idea/
+/.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# USB captures and logs
+*.pcap
+*.pcapng
+*.log
+
+# Razer's own material: used locally, not ours to publish.
+# Without these pictures the build takes assets/placeholder/.
+/assets/pad.png
+/assets/blade.png
+/assets/blade_top.png
+/assets/dock.png
+/assets/mouse.png
+/screens/
+/docs/synapse-ui-spec.md
