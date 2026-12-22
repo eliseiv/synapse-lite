@@ -14,6 +14,9 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/icon.ico");
+        // Windows shows the description when hovering over the taskbar button.
+        res.set("FileDescription", "Synapse Lite");
+        res.set("ProductName", "Synapse Lite");
         res.compile().expect("icon resource");
     }
 }
