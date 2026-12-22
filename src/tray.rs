@@ -27,6 +27,11 @@ use crate::{autostart, system};
 const POLL: Duration = Duration::from_secs(20);
 /// Config check, fan curve and keyboard keep-alive interval.
 const TICK: Duration = Duration::from_secs(2);
+/// How long after start, wake-up or a power source change the laptop may
+/// still switch its mode by itself.
+const MODE_SETTLE: Duration = Duration::from_secs(20);
+/// A longer gap between two passes means the laptop slept.
+const SLEPT: Duration = Duration::from_secs(30);
 /// While something is dark because of idling, notice input this fast.
 const WAKE_TICK: Duration = Duration::from_millis(300);
 const WM_WAKE: u32 = WM_APP + 1;
@@ -162,6 +167,13 @@ struct Worker {
     /// Readings in a row with the pad's fan at 0 although a speed is set:
     /// the pad is switched off (it stays on USB).
     pad_zero: u8,
+    /// Mode the laptop reported last.
+    hw_mode: Option<PowerMode>,
+    /// Until then another mode is the laptop's own reset (sleep, power source),
+    /// not the user's choice: the saved one is set again.
+    restore_until: Instant,
+    /// Wall clock of the last pass, to notice that the laptop slept.
+    last_pass: SystemTime,
     /// Last DPI the mouse reported, to tell a stage change from a wake-up.
     last_dpi: Option<u16>,
     last_fan: Instant,
@@ -188,6 +200,23 @@ fn dimmed_path() -> std::path::PathBuf {
 /// Does a DPI report of the mouse mean that the user switched the stage?
 fn dpi_changed(known: Option<u16>, reported: u16) -> bool {
     known.is_some_and(|k| k != reported)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ModeAction {
+    Keep,
+    /// Set the saved mode again.
+    Restore,
+    /// The user switched on the laptop (FN + P): save that mode.
+    Adopt,
+}
+
+fn mode_action(saved: Option<PowerMode>, before: Option<PowerMode>, now: PowerMode, restoring: bool) -> ModeAction {
+    match saved {
+        Some(s) if s != now && restoring => ModeAction::Restore,
+        Some(s) if s != now && before.is_some_and(|b| b != now) => ModeAction::Adopt,
+        _ => ModeAction::Keep,
+    }
 }
 
 fn want_dark(off: &LightsOff, down: bool, display_on: bool, idle_ms: u64) -> bool {
@@ -218,6 +247,9 @@ impl Worker {
             quitting: false,
             forced_dark: false,
             pad_zero: 0,
+            hw_mode: None,
+            restore_until: Instant::now() + MODE_SETTLE,
+            last_pass: SystemTime::now(),
             last_dpi: None,
             last_fan: Instant::now() - TICK,
             ticks: 0,
@@ -240,6 +272,7 @@ impl Worker {
             if let Some(d) = Blade::open(api) {
                 self.errors.extend(self.cfg.apply_blade(&d));
                 self.blade = Some(d);
+                self.restore_until = Instant::now() + MODE_SETTLE;
             }
         }
         if self.dock.is_none() {
@@ -289,6 +322,48 @@ impl Worker {
     /// The host sets the pad's speed (500 rpm or more), yet its fan stands still.
     fn pad_off(&self) -> bool {
         self.pad_zero >= 3
+    }
+
+    /// Keep the saved performance mode and the laptop's real one together:
+    /// hibernation may reset the laptop's mode, FN + P changes it without us.
+    fn watch_mode(&mut self) {
+        let slept = self.last_pass.elapsed().is_ok_and(|d| d > SLEPT);
+        self.last_pass = SystemTime::now();
+        if slept {
+            self.restore_until = Instant::now() + MODE_SETTLE;
+        }
+        let Some(b) = &self.blade else { return };
+        let Ok(now) = b.mode() else { return };
+        let before = self.hw_mode.replace(now);
+        let fresh = Config::load();
+        let mains = config::on_mains();
+        let saved = fresh.perf(mains);
+        let restoring = Instant::now() < self.restore_until;
+        let act = mode_action(saved.map(|p| p.mode), before, now, restoring);
+        if before != Some(now) || act != ModeAction::Keep {
+            system::power_log(&format!(
+                "laptop mode {} (was {}, saved {}): {act:?}",
+                now.name(),
+                before.map_or("?", |m| m.name()),
+                saved.map_or("none", |p| p.mode.name()),
+            ));
+        }
+        match (act, saved) {
+            (ModeAction::Restore, Some(p)) => {
+                match b.set_profile(p.mode, p.cpu, p.gpu, p.fan(), p.max_fan) {
+                    Ok(()) => self.hw_mode = Some(p.mode),
+                    Err(e) => self.errors.push(format!("Режим: {e}")),
+                }
+            }
+            // On battery there is only Balanced to save, as in Synapse.
+            (ModeAction::Adopt, Some(mut p)) if mains => {
+                p.mode = now;
+                self.cfg = fresh;
+                self.cfg.blade.ac = Some(p);
+                let _ = self.cfg.save();
+            }
+            _ => {}
+        }
     }
 
     fn watch_pad(&mut self) {
@@ -550,7 +625,8 @@ impl Worker {
             Some(FanMode::Smart) => format!("smart:{:?}", p.preset).to_lowercase(),
             _ => "off".into(),
         };
-        let perf = self.cfg.perf(config::on_mains()).map(|p| format!("{:?}", p.mode).to_lowercase()).unwrap_or("?".into());
+        // The laptop's real mode, not the saved one.
+        let perf = self.blade.as_ref().and_then(|b| b.mode().ok()).map_or("?", |m| m.name());
         let mouse = self.dock.as_ref().and_then(|d| d.mouse_battery().ok());
         format!(
             "lights={} pad={} perf={} laptop={} dock={} pad_connected={} mouse_battery={}",
@@ -862,6 +938,11 @@ impl Worker {
                 self.last_fan = Instant::now();
                 self.fan_tick();
                 self.watch_pad();
+                let before = self.hw_mode;
+                self.watch_mode();
+                if self.hw_mode != before {
+                    next_poll = Instant::now(); // tray menu
+                }
                 if let Some(b) = &self.blade {
                     let _ = b.keep_alive();
                     // Painted frames fade after a key press; Synapse repeats
@@ -891,7 +972,10 @@ impl Worker {
                         }
                     }
                 }
-                Ok(Cmd::Source(mains)) => self.power_source(mains),
+                Ok(Cmd::Source(mains)) => {
+                    self.restore_until = Instant::now() + MODE_SETTLE;
+                    self.power_source(mains);
+                }
                 Ok(Cmd::Reapply) => {
                     next_poll = Instant::now();
                     self.cfg = Config::load();
@@ -930,6 +1014,7 @@ impl Worker {
                 Ok(Cmd::Resume) => {
                     system::power_log("resume");
                     self.down = false;
+                    self.restore_until = Instant::now() + MODE_SETTLE;
                     next_poll = Instant::now(); // devices may have been reset
                 }
                 Ok(Cmd::Quit(ack)) => {
@@ -1127,6 +1212,17 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn laptop_mode_restored_after_sleep_adopted_after_fn_p() {
+        use PowerMode::{Balanced, Turbo};
+        let a = |before, now, restoring| mode_action(Some(Balanced), before, now, restoring);
+        assert_eq!(a(Some(Balanced), Balanced, true), ModeAction::Keep);
+        assert_eq!(a(Some(Balanced), Turbo, true), ModeAction::Restore); // after hibernation
+        assert_eq!(a(None, Turbo, true), ModeAction::Restore); // at start
+        assert_eq!(a(Some(Balanced), Turbo, false), ModeAction::Adopt); // FN + P
+        assert_eq!(mode_action(None, Some(Balanced), Turbo, true), ModeAction::Keep); // nothing saved
+    }
 
     #[test]
     fn dpi_notice_only_for_a_real_change() {

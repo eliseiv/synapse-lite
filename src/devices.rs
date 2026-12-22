@@ -117,6 +117,15 @@ impl PowerMode {
             _ => PowerMode::Balanced,
         }
     }
+    /// Name in commands and logs.
+    pub fn name(self) -> &'static str {
+        match self {
+            PowerMode::Balanced => "balanced",
+            PowerMode::Silent => "silent",
+            PowerMode::Turbo => "turbo",
+            PowerMode::Custom => "custom",
+        }
+    }
     pub fn label(self) -> &'static str {
         match self {
             PowerMode::Balanced => "Сбалансированный",
@@ -178,6 +187,11 @@ impl Blade {
         let r = self.dev.transact(&Report::new(tid, class, id, ds, args), BLADE_WAIT);
         sleep(Duration::from_millis(2)); // EC drops packets sent too fast
         r
+    }
+
+    /// Performance mode the laptop is in right now.
+    pub fn mode(&self) -> Result<PowerMode> {
+        Ok(PowerMode::from_u8(self.tx(0x0D, 0x82, 4, &[0, 1, 0, 0])?.args()[2]))
     }
 
     pub fn state(&self) -> Result<BladeState> {

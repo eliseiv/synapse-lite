@@ -54,6 +54,8 @@ enum Msg {
     Loaded(Loaded),
     /// The pad was switched on or off (off: it stays on USB, see `pad_runs`).
     PadOn(bool),
+    /// The laptop's performance mode changed (FN + P, tray, a command).
+    Mode(PowerMode),
     /// Dock or pad unplugged.
     Gone { dock: bool, pad: bool },
     /// A missing device is there again: read everything anew.
@@ -103,11 +105,16 @@ fn worker(rx: Receiver<Job>, tx: Sender<Msg>, ctx: egui::Context, telemetry: Arc
     let mut mouse_at = Instant::now();
     // Pad: readings in a row that say «off», or no answer. Dock: no answer.
     let (mut pad_off, mut pad_lost, mut dock_lost) = (0u8, 0u8, 0u8);
+    let mut mode = devs.blade.as_ref().and_then(|b| b.mode().ok());
     let mut watch_at = Instant::now() + Duration::from_secs(2);
     let mut search_at = Instant::now() + Duration::from_secs(5);
     loop {
         if Instant::now() >= watch_at {
             watch_at = Instant::now() + Duration::from_secs(2);
+            if let Some(m) = devs.blade.as_ref().and_then(|b| b.mode().ok()).filter(|m| mode != Some(*m)) {
+                mode = Some(m);
+                send(Msg::Mode(m));
+            }
             match devs.pad.as_ref().map(pad_runs) {
                 Some(Some(true)) => {
                     (pad_off, pad_lost) = (0, 0);
@@ -485,6 +492,9 @@ impl App {
                     self.panel = l.panel;
                     if let Some((b, light)) = &l.blade {
                         self.mode = PowerMode::from_u8(b.mode);
+                        if on_mains() {
+                            self.perf[0].mode = self.mode;
+                        }
                         // Nothing saved yet: show what the laptop is doing now.
                         if self.cfg.blade.ac.is_none() && on_mains() {
                             let p = &mut self.perf[0];
@@ -518,6 +528,12 @@ impl App {
                         self.light_mouse.set(*light);
                     }
                     self.mouse = m.map(|m| m.0);
+                }
+                Msg::Mode(m) => {
+                    self.mode = m;
+                    if on_mains() {
+                        self.perf[0].mode = m;
+                    }
                 }
                 Msg::PadOn(on) => (self.has_pad, self.pad_off) = (on, !on),
                 Msg::Gone { dock, pad } => {
