@@ -251,3 +251,10 @@ wakes up, not only on a stage change. The tray reads the DPI (`04/85 [00]`) when
 is first linked, shows the notice only for a different value, and treats a report that
 arrives before anything is known as a wake-up. Every report goes to `power.log`. A DPI set
 by the host (`04/06`) causes no report.
+
+**Keyboard white again (2026-12-23).** `0F/82 [00, 05]` said custom mode (08) both when the
+keys were white and when they were green, and `03/8A` always answers 06, so neither shows
+the fault. Changing the performance mode and restarting the tray do not cause it. Giving the
+LampArray back (`06 01`) and sending `03/0A [05 00]` with new frames cures it. The tray now
+repeats all of that every 4 s instead of the frames alone (`Blade::hold_effect`); a keyboard
+forced white through the LampArray turns back by itself.

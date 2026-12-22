@@ -948,8 +948,8 @@ impl Worker {
                     // Painted frames fade after a key press; Synapse repeats
                     // them every 5 s.
                     self.ticks = self.ticks.wrapping_add(1);
-                    if let (0, Some(Effect::Static(c)), None) = (self.ticks % 2, self.cfg.blade.kbd_effect, self.dimmed.blade) {
-                        let _ = b.repaint(c);
+                    if let (0, Some(e), None) = (self.ticks % 2, self.cfg.blade.kbd_effect, self.dimmed.blade) {
+                        let _ = b.hold_effect(&e);
                     }
                 }
             }

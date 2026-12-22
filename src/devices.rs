@@ -285,7 +285,7 @@ impl Blade {
 
     /// Keyboard effect, as Synapse sets it (USB capture, 2026-12-17): a static
     /// colour is the legacy custom mode (03/0A [05 00]) with one 03/0B frame
-    /// per key row; Synapse repeats the frame every 5 s (`repaint`). The
+    /// per key row; Synapse repeats the frame every 5 s (`hold_effect`). The
     /// LampArray interface is only given back to the firmware: while it is in
     /// host control the keyboard ignores every colour command and stays white.
     /// Host-drawn effects are streamed as frames by the tray.
@@ -326,10 +326,15 @@ impl Blade {
         Ok(())
     }
 
-    /// Painted frames fade after a key press or after a while; Synapse
-    /// repeats them every 5 s.
-    pub fn repaint(&self, c: Rgb) -> Result<()> {
-        self.kbd_frame(&[c; KBD_CELLS])
+    /// Repeated every few seconds. Not the colours alone: sleep or another
+    /// program may take the keyboard out of custom mode or put the LampArray
+    /// under host control, and then frames are ignored and the keys stay white.
+    pub fn hold_effect(&self, e: &Effect) -> Result<()> {
+        if matches!(e, Effect::Static(_)) || e.is_host() {
+            return self.set_kbd_effect(e);
+        }
+        self.release_lamps();
+        Ok(())
     }
 
     /// Lights off (custom mode, black frame).
