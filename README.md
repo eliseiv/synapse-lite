@@ -86,7 +86,7 @@ synapse-lite.exe --cmd pad-preset quiet
 ## Настройки и журнал
 
 - `%APPDATA%\synapse-lite\config.toml` — настройки;
-- `%APPDATA%\synapse-lite\power.log` — засыпания, пробуждения и сообщения мыши о DPI.
+- `%APPDATA%\synapse-lite\power.log` — засыпания, пробуждения, смены режима ноутбука и сообщения мыши о DPI.
 
 ## Картинки устройств
 
