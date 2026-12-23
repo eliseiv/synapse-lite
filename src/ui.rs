@@ -56,6 +56,8 @@ enum Msg {
     PadOn(bool),
     /// The laptop's performance mode changed (FN + P, tray, a command).
     Mode(PowerMode),
+    /// Saved keyboard brightness, mains and battery (Fn keys, commands).
+    KbdLevel(Option<u8>, Option<u8>),
     /// Dock or pad unplugged.
     Gone { dock: bool, pad: bool },
     /// A missing device is there again: read everything anew.
@@ -105,12 +107,18 @@ fn worker(rx: Receiver<Job>, tx: Sender<Msg>, ctx: egui::Context, telemetry: Arc
     let mut mouse_at = Instant::now();
     // Pad: readings in a row that say «off», or no answer. Dock: no answer.
     let (mut pad_off, mut pad_lost, mut dock_lost) = (0u8, 0u8, 0u8);
+    let mut kbd = (None, None);
     let mut mode = devs.blade.as_ref().and_then(|b| b.mode().ok());
     let mut watch_at = Instant::now() + Duration::from_secs(2);
     let mut search_at = Instant::now() + Duration::from_secs(5);
     loop {
         if Instant::now() >= watch_at {
             watch_at = Instant::now() + Duration::from_secs(2);
+            let c = Config::load().blade;
+            if kbd != (c.kbd_brightness, c.kbd_brightness_battery) {
+                kbd = (c.kbd_brightness, c.kbd_brightness_battery);
+                send(Msg::KbdLevel(kbd.0, kbd.1));
+            }
             if let Some(m) = devs.blade.as_ref().and_then(|b| b.mode().ok()).filter(|m| mode != Some(*m)) {
                 mode = Some(m);
                 send(Msg::Mode(m));
@@ -509,7 +517,11 @@ impl App {
                         }
                         self.charge_on = b.bho_enabled;
                         self.charge = b.bho_threshold.clamp(50, 100) as u16;
-                        self.light_blade.set((*light, b.kbd_brightness));
+                        // The keyboard cannot name a painted colour: the saved effect wins.
+                        self.light_blade.set((self.cfg.blade.kbd_effect.or(*light), b.kbd_brightness));
+                        // The saved value: the laptop may be dark because of idling.
+                        let c = &self.cfg.blade;
+                        self.light_blade.set_saved(c.kbd_brightness, c.kbd_brightness_battery);
                     }
                     if let Some(x) = l.dock {
                         self.light_dock.set(x);
@@ -529,6 +541,7 @@ impl App {
                     }
                     self.mouse = m.map(|m| m.0);
                 }
+                Msg::KbdLevel(mains, battery) => self.light_blade.set_saved(mains, battery),
                 Msg::Mode(m) => {
                     self.mode = m;
                     if on_mains() {

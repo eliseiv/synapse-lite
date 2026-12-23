@@ -180,7 +180,9 @@ pub fn tabs(ui: &mut Ui, cur: &mut usize, items: &[&str]) {
 /// `battery_off` greys the battery tab out. Returns the row and where the
 /// tabs end (Synapse puts a link button there).
 pub fn source_tabs(ui: &mut Ui, battery: &mut bool, battery_off: bool) -> (Rect, f32) {
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+    // Ids from this row: a page has the tabs in two cards, and with a shared id
+    // only the lower ones got the click.
+    let (row, own) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
     let font = FontId::proportional(14.5);
     let edge = Stroke::new(1.0, Color32::from_gray(0x4A));
     let pt = ui.painter().clone();
@@ -190,7 +192,7 @@ pub fn source_tabs(ui: &mut Ui, battery: &mut bool, battery_off: bool) -> (Rect,
         let r = Rect::from_min_size(pos2(x, row.top()), vec2(g.size().x + 38.0, row.height()));
         x = r.right();
         let off = battery_off && is_bat;
-        let resp = ui.interact(r, ui.scope_id().with(("src", i)), if off { Sense::hover() } else { Sense::click() });
+        let resp = ui.interact(r, own.id.with(("src", i)), if off { Sense::hover() } else { Sense::click() });
         let on = *battery == is_bat;
         if on {
             pt.line(vec![r.left_bottom(), r.left_top(), r.right_top(), r.right_bottom()], edge);
@@ -921,6 +923,41 @@ pub fn slider_labeled(ui: &mut Ui, v: &mut u16, min: u16, max: u16, labels: &[&s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lighting page has the «От Сети / От Батареи» tabs in two cards:
+    /// a click must reach the upper ones as well as the lower ones.
+    #[test]
+    fn source_tabs_in_two_cards_both_take_clicks() {
+        for lower in [false, true] {
+            let ctx = egui::Context::default();
+            let (mut battery, mut rows) = (false, [Rect::ZERO; 2]);
+            let mut frame = |events: Vec<egui::Event>, battery: &mut bool| {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    for r in &mut rows {
+                        card(ui, |ui| *r = source_tabs(ui, battery, false).0);
+                    }
+                });
+                out.textures_delta.clear();
+                rows
+            };
+            let rows = frame(vec![], &mut battery);
+            // «От Батареи» is the second tab; its left edge is about 105 px in.
+            let pos = rows[lower as usize].left_center() + vec2(150.0, 0.0);
+            let button = |pressed| egui::Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
+            };
+            frame(vec![egui::Event::PointerMoved(pos)], &mut battery);
+            frame(vec![button(true)], &mut battery);
+            frame(vec![button(false)], &mut battery);
+            frame(vec![], &mut battery);
+            assert!(battery, "click on the {} tabs lost", if lower { "lower" } else { "upper" });
+        }
+    }
 
     #[test]
     fn hsv_round_trip() {

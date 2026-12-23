@@ -258,3 +258,7 @@ the fault. Changing the performance mode and restarting the tray do not cause it
 LampArray back (`06 01`) and sending `03/0A [05 00]` with new frames cures it. The tray now
 repeats all of that every 4 s instead of the frames alone (`Blade::hold_effect`); a keyboard
 forced white through the LampArray turns back by itself.
+
+**Hibernation resets the Blade (2026-12-23).** After waking, the laptop was in Turbo and at
+full keyboard brightness whatever had been set. The tray sets the saved mode and brightness
+again for 20 s after waking; later changes are taken as Fn keys and saved.

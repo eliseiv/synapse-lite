@@ -47,6 +47,18 @@ impl LightEdit {
             self.pct = to_pct(b);
         }
     }
+    /// The laptop's saved brightness for mains and battery.
+    pub fn set_saved(&mut self, mains: Option<u8>, battery: Option<u8>) {
+        if let Some(b) = mains.filter(|b| *b != self.level()) {
+            self.set_level(b);
+        }
+        if let Some(b) = battery.or(mains) {
+            self.on_battery = b > 0;
+            if b > 0 {
+                self.pct_battery = to_pct(b);
+            }
+        }
+    }
     pub fn level(&self) -> u8 {
         to_level(self.on, self.pct)
     }
@@ -190,7 +202,7 @@ impl App {
         let mut battery = self.light_battery_tab && !linked;
         let (row, x) = source_tabs(ui, &mut battery, linked);
         let icon = egui::Rect::from_center_size(egui::pos2(x + 22.0, row.center().y), vec2(30.0, 30.0));
-        let r = ui.interact(icon, ui.scope_id().with("link"), egui::Sense::click());
+        let r = ui.interact(icon, ui.scope_id().with(("link", row.top() as i32)), egui::Sense::click());
         link_icon(ui, icon, linked, r.hovered());
         let tip = if linked { "Разъединить: свои настройки для сети и батареи" } else { "Связать: одинаково от сети и от батареи" };
         if r.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {

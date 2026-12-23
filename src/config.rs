@@ -420,10 +420,23 @@ impl Config {
         if let Some(l) = &c.kbd_effect {
             e("lighting", d.set_kbd_effect(l));
         }
-        if let Some(b) = c.kbd_brightness {
+        if let Some(b) = self.kbd_level(on_mains()) {
             e("brightness", d.set_kbd_brightness(b));
         }
         errs
+    }
+
+    /// Keyboard brightness for the power source, if saved.
+    pub fn kbd_level(&self, mains: bool) -> Option<u8> {
+        *self.clone().kbd_level_slot(mains)
+    }
+    pub fn kbd_level_slot(&mut self, mains: bool) -> &mut Option<u8> {
+        let b = &mut self.blade;
+        if mains || b.light_linked || b.kbd_brightness_battery.is_none() {
+            &mut b.kbd_brightness
+        } else {
+            &mut b.kbd_brightness_battery
+        }
     }
 
     /// Performance settings for the current power source, if any were saved.

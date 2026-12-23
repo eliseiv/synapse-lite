@@ -169,6 +169,8 @@ struct Worker {
     pad_zero: u8,
     /// Mode the laptop reported last.
     hw_mode: Option<PowerMode>,
+    /// Keyboard brightness the laptop reported last; `None` after we changed it.
+    kbd_level: Option<u8>,
     /// Until then another mode is the laptop's own reset (sleep, power source),
     /// not the user's choice: the saved one is set again.
     restore_until: Instant,
@@ -207,11 +209,13 @@ enum ModeAction {
     Keep,
     /// Set the saved mode again.
     Restore,
-    /// The user switched on the laptop (FN + P): save that mode.
+    /// The user switched on the laptop (Fn keys): save the new value.
     Adopt,
 }
 
-fn mode_action(saved: Option<PowerMode>, before: Option<PowerMode>, now: PowerMode, restoring: bool) -> ModeAction {
+/// Saved value against the laptop's: for the performance mode and the
+/// keyboard brightness, which the laptop resets when it hibernates.
+fn mode_action<T: PartialEq + Copy>(saved: Option<T>, before: Option<T>, now: T, restoring: bool) -> ModeAction {
     match saved {
         Some(s) if s != now && restoring => ModeAction::Restore,
         Some(s) if s != now && before.is_some_and(|b| b != now) => ModeAction::Adopt,
@@ -248,6 +252,7 @@ impl Worker {
             forced_dark: false,
             pad_zero: 0,
             hw_mode: None,
+            kbd_level: None,
             restore_until: Instant::now() + MODE_SETTLE,
             last_pass: SystemTime::now(),
             last_dpi: None,
@@ -360,6 +365,39 @@ impl Worker {
                 p.mode = now;
                 self.cfg = fresh;
                 self.cfg.blade.ac = Some(p);
+                let _ = self.cfg.save();
+            }
+            _ => {}
+        }
+    }
+
+    /// The same for the keyboard brightness: 0 («ЯРКОСТЬ» off) must survive
+    /// hibernation, the Fn brightness keys change the saved value.
+    fn watch_brightness(&mut self) {
+        let Some(b) = &self.blade else { return };
+        if self.dimmed.blade.is_some() {
+            self.kbd_level = None;
+            return;
+        }
+        let Ok(now) = b.kbd_brightness() else { return };
+        let before = self.kbd_level.replace(now);
+        let mut fresh = Config::load();
+        let mains = config::on_mains();
+        let saved = fresh.kbd_level(mains);
+        let restoring = before.is_none() || Instant::now() < self.restore_until;
+        let act = mode_action(saved, before, now, restoring);
+        if act != ModeAction::Keep {
+            system::power_log(&format!("keyboard brightness {now} (was {before:?}, saved {saved:?}): {act:?}"));
+        }
+        match (act, saved) {
+            (ModeAction::Restore, Some(v)) => {
+                if b.set_kbd_brightness(v).is_ok() {
+                    self.kbd_level = Some(v);
+                }
+            }
+            (ModeAction::Adopt, _) => {
+                *fresh.kbd_level_slot(mains) = Some(now);
+                self.cfg = fresh;
                 let _ = self.cfg.save();
             }
             _ => {}
@@ -783,6 +821,8 @@ impl Worker {
                     }
                 }
                 (false, Some(level)) => {
+                    // The setting may have changed in the dark (power source, window).
+                    let level = self.cfg.kbd_level(mains).unwrap_or(level);
                     let lamps = painted.map_or(Ok(()), |l| b.set_kbd_effect(&l));
                     if b.set_kbd_brightness(level).and(lamps).is_ok() {
                         self.dimmed.blade = None;
@@ -871,10 +911,9 @@ impl Worker {
             }
         }
         // Keyboard brightness «От сети» / «От батареи».
-        let bc = &self.cfg.blade;
-        let level = if mains || bc.light_linked { bc.kbd_brightness } else { bc.kbd_brightness_battery.or(bc.kbd_brightness) };
-        if let (Some(b), Some(level), None) = (&self.blade, level, self.dimmed.blade) {
+        if let (Some(b), Some(level), None) = (&self.blade, self.cfg.kbd_level(mains), self.dimmed.blade) {
             let _ = b.set_kbd_brightness(level);
+            self.kbd_level = None;
         }
         if !self.cfg.blade.battery_60hz {
             return;
@@ -943,6 +982,7 @@ impl Worker {
                 if self.hw_mode != before {
                     next_poll = Instant::now(); // tray menu
                 }
+                self.watch_brightness();
                 if let Some(b) = &self.blade {
                     let _ = b.keep_alive();
                     // Painted frames fade after a key press; Synapse repeats
@@ -1212,6 +1252,17 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyboard_stays_off_after_hibernation() {
+        assert_eq!(mode_action(Some(0u8), Some(0), 255, true), ModeAction::Restore);
+        assert_eq!(mode_action(Some(0u8), Some(0), 60, false), ModeAction::Adopt); // Fn key
+        let mut c = Config::default();
+        c.blade.kbd_brightness = Some(0);
+        assert_eq!(c.kbd_level(false), Some(0)); // battery not set: same as mains
+        c.blade.kbd_brightness_battery = Some(255);
+        assert_eq!((c.kbd_level(true), c.kbd_level(false)), (Some(0), Some(255)));
+    }
 
     #[test]
     fn laptop_mode_restored_after_sleep_adopted_after_fn_p() {
