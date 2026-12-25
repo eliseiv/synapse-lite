@@ -262,3 +262,16 @@ forced white through the LampArray turns back by itself.
 **Hibernation resets the Blade (2026-12-23).** After waking, the laptop was in Turbo and at
 full keyboard brightness whatever had been set. The tray sets the saved mode and brightness
 again for 20 s after waking; later changes are taken as Fn keys and saved.
+
+## 13. Mouse charging on the dock (2026-12-25)
+
+Synapse draws the charging lighting itself, the same on mouse and dock, from
+`chargingEffect` in its `DeviceManifest_164_0.json`: 0-24 % red `FF0000`, 25-49 % `FF4500`,
+50-74 % yellow `FFFF00`, 75-99 % green `00FF00`, all breathing; 100 % steady green. One
+breath lasts 7000 ms (its log): dark to 25 %, up to 50 %, full to 75 %, down to 100 %.
+"On the dock" is `07/84` = 1. Meanwhile the mouse is in driver mode (`00/04 [03 00]`) and
+both devices in custom mode (`0F/02 [00 00 08]`) with `0F/03` frames. In normal mode the
+mouse shows its own fast blinking. `0F/90` / `0F/10` is «LED Charging Effect Control»
+(reads 1; its values are not known, not used).
+
+To try it without a flat battery: `SYNAPSE_LITE_FAKE_BATTERY=10 synapse-lite.exe --tray`.

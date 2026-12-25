@@ -457,6 +457,8 @@ impl Config {
                 errs.push(format!("Мышь {what}: {x}"));
             }
         };
+        // Driver mode is left over when the program stopped while charging.
+        e("device mode", d.mouse_normal_mode());
         if let Some((s, active)) = c.dpi_for_device() {
             e("DPI", d.set_dpi_stages(&s, active));
         }

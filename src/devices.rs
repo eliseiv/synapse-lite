@@ -574,6 +574,9 @@ impl Dock {
     pub fn set_mouse_brightness(&self, v: u8) -> Result<()> {
         self.relay(0x0F, 0x04, 3, &[1, 0, v])?;
         if v > 0 {
+            if self.relay(0x0F, 0x82, 9, &[0, LED_LOGO])?.args()[2] == CUSTOM_MODE[2] {
+                return self.relay(0x0F, 0x02, 6, &CUSTOM_MODE).map(drop);
+            }
             if let Ok(Some(e)) = self.mouse_effect() {
                 if let Some((ds, args)) = extended(0, &e) {
                     self.relay(0x0F, 0x02, ds, &args)?;
@@ -598,6 +601,27 @@ impl Dock {
             Some((ds, args)) => self.relay(0x0F, 0x02, ds, &args).map(drop),
             None => self.relay(0x0F, 0x02, 6, &CUSTOM_MODE).map(drop),
         }
+    }
+
+    /// Hand the lighting of mouse and dock to the host while the mouse
+    /// charges, as Synapse does: driver mode keeps the mouse's own fast
+    /// blinking away. Sends only what is not set yet.
+    pub fn host_lighting(&self) -> Result<()> {
+        if self.relay(0x00, 0x84, 2, &[])?.args()[0] != 3 {
+            self.relay(0x00, 0x04, 2, &[3, 0])?;
+        }
+        if self.relay(0x0F, 0x82, 9, &[0, LED_LOGO])?.args()[2] != CUSTOM_MODE[2] {
+            self.relay(0x0F, 0x02, 6, &CUSTOM_MODE)?;
+        }
+        if self.dock(TID_DOCK, 0x0F, 0x82, 9, &[0, LED_DOCK])?.args()[2] != CUSTOM_MODE[2] {
+            self.dock(TID_DOCK, 0x0F, 0x02, 6, &CUSTOM_MODE)?;
+        }
+        Ok(())
+    }
+
+    /// Device mode 00: the mouse works on its own.
+    pub fn mouse_normal_mode(&self) -> Result<()> {
+        self.relay(0x00, 0x04, 2, &[0, 0]).map(drop)
     }
 
     pub fn mouse_frame(&self, colors: &[Rgb]) -> Result<()> {

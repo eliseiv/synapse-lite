@@ -2,7 +2,7 @@
 //! уровня громкости, Окружающая обстановка, Уровень заряда батареи, and
 //! Отклик on strips): one thread that streams frames to the devices. It
 //! sleeps until some device has such an effect.
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -11,7 +11,7 @@ use synapse_lite::ambient::Sampler;
 use synapse_lite::audio::PeakMeter;
 use synapse_lite::config::Config;
 use synapse_lite::devices::{Blade, CoolingPad, Dock, Rgb, KBD_CELLS, KBD_COLS, KBD_ROWS};
-use synapse_lite::effects::{AmbientArea, HostEffect, Inputs, KeyPress, Renderer};
+use synapse_lite::effects::{charging, AmbientArea, HostEffect, Inputs, KeyPress, Renderer};
 use synapse_lite::keys::layout;
 use synapse_lite::lighting::{Area, Effect, Target};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
@@ -28,6 +28,9 @@ pub struct Dark {
     pub mouse: AtomicBool,
     pub dock: AtomicBool,
     pub pad: AtomicBool,
+    /// Mouse on the dock: battery level + 1; 0 = not charging. Mouse and dock
+    /// then show the charging effect instead of their own.
+    pub charging: AtomicU8,
 }
 
 pub fn host(e: &Effect) -> Option<HostEffect> {
@@ -78,8 +81,8 @@ fn strip(n: usize) -> Vec<(f32, f32)> {
 }
 
 /// Keep `slot` in step with the configured effect.
-fn sync(slot: &mut Option<Slot>, effect: Option<&Effect>, leds: impl FnOnce() -> Vec<(f32, f32)>) {
-    match effect.and_then(host) {
+fn sync(slot: &mut Option<Slot>, effect: Option<HostEffect>, leds: impl FnOnce() -> Vec<(f32, f32)>) {
+    match effect {
         None => *slot = None,
         Some(h) if slot.as_ref().is_some_and(|s| s.effect == h) => {}
         Some(h) => *slot = Some(Slot::new(h, leds())),
@@ -130,7 +133,9 @@ pub fn run(rx: Receiver<Config>, dark: Arc<Dark>) {
     loop {
         let any = [&kb, &ms, &dk, &pd].iter().any(|s| s.is_some());
         // Idle: wait for a settings change; busy: one frame period.
-        let wait = if any { FRAME } else { Duration::from_secs(3600) };
+        // A steady colour only needs a refresh now and then.
+        let steady = [&kb, &ms, &dk, &pd].iter().all(|s| s.as_ref().is_none_or(|s: &Slot| matches!(s.effect, HostEffect::Solid { .. })));
+        let wait = if !any { Duration::from_secs(3600) } else if steady { Duration::from_secs(2) } else { FRAME };
         let started = Instant::now();
         match rx.recv_timeout(wait) {
             Ok(c) => cfg = c,
@@ -140,10 +145,12 @@ pub fn run(rx: Receiver<Config>, dark: Arc<Dark>) {
         while let Ok(c) = rx.try_recv() {
             cfg = c;
         }
-        sync(&mut kb, cfg.blade.kbd_effect.as_ref(), matrix);
-        sync(&mut ms, cfg.mouse.effect.as_ref(), || strip(Target::Mouse.leds()));
-        sync(&mut dk, cfg.dock.effect.as_ref(), || strip(Target::Dock.leds()));
-        sync(&mut pd, cfg.pad.effect.as_ref(), || strip(Target::Pad.leds()));
+        let own = |e: &Option<Effect>| e.as_ref().and_then(host);
+        let charging = dark.charging.load(Relaxed).checked_sub(1).map(charging);
+        sync(&mut kb, own(&cfg.blade.kbd_effect), matrix);
+        sync(&mut ms, charging.or(own(&cfg.mouse.effect)), || strip(Target::Mouse.leds()));
+        sync(&mut dk, charging.or(own(&cfg.dock.effect)), || strip(Target::Dock.leds()));
+        sync(&mut pd, own(&cfg.pad.effect), || strip(Target::Pad.leds()));
         if ![&kb, &ms, &dk, &pd].iter().any(|s| s.is_some()) {
             meter = None;
             sampler = None;
@@ -225,7 +232,7 @@ pub fn run(rx: Receiver<Config>, dark: Arc<Dark>) {
             }
         }
         if let (Some(s), Some(d)) = (&mut ms, &dock) {
-            if !dark.mouse.load(Relaxed) && frame_no % MOUSE_EVERY == 0 {
+            if !dark.mouse.load(Relaxed) && (charging.is_some() || frame_no % MOUSE_EVERY == 0) {
                 s.renderer.frame(now, &s.leds, &inputs, &mut s.buf);
                 let _ = d.mouse_frame(&s.buf); // fails while the mouse sleeps
             }

@@ -176,6 +176,8 @@ struct Worker {
     restore_until: Instant,
     /// Wall clock of the last pass, to notice that the laptop slept.
     last_pass: SystemTime,
+    /// The mouse charges on the dock, with this battery level.
+    charging: Option<u8>,
     /// Last DPI the mouse reported, to tell a stage change from a wake-up.
     last_dpi: Option<u16>,
     last_fan: Instant,
@@ -255,6 +257,7 @@ impl Worker {
             kbd_level: None,
             restore_until: Instant::now() + MODE_SETTLE,
             last_pass: SystemTime::now(),
+            charging: None,
             last_dpi: None,
             last_fan: Instant::now() - TICK,
             ticks: 0,
@@ -369,6 +372,55 @@ impl Worker {
             }
             _ => {}
         }
+    }
+
+    /// Mouse on the dock: mouse and dock show the battery level like Synapse,
+    /// afterwards their own lighting again.
+    fn watch_charging(&mut self) {
+        let Some(d) = &self.dock else { return };
+        let now = match d.linked_mouse() {
+            Ok(Some(_)) => match d.mouse_battery() {
+                Ok((pct, on)) => {
+                    // For trying the effect without a flat battery.
+                    let fake = std::env::var("SYNAPSE_LITE_FAKE_BATTERY").ok().and_then(|v| v.parse().ok());
+                    on.then_some(fake.unwrap_or(pct))
+                }
+                Err(_) => return, // asleep for a moment
+            },
+            Ok(None) => None,
+            Err(_) => return,
+        };
+        self.set_charging(now);
+    }
+
+    fn set_charging(&mut self, now: Option<u8>) {
+        let Some(d) = &self.dock else { return };
+        if now.is_some() {
+            if let Err(e) = d.host_lighting() {
+                self.errors.push(format!("Подсветка при зарядке: {e}"));
+            }
+        }
+        let before = std::mem::replace(&mut self.charging, now);
+        if before == now {
+            return;
+        }
+        self.dark.charging.store(now.map_or(0, |p| p + 1), std::sync::atomic::Ordering::Relaxed);
+        if now.is_none() {
+            // The rendering thread may be in the middle of a frame.
+            let _ = self.render.send(self.cfg.clone());
+            thread::sleep(Duration::from_millis(150));
+            // Nothing chosen in our settings: the effects stored in the devices.
+            let mut cfg = self.cfg.clone();
+            cfg.mouse.effect = cfg.mouse.effect.or_else(|| d.mouse_effect().ok().flatten());
+            cfg.dock.effect = cfg.dock.effect.or_else(|| d.dock_effect().ok().flatten());
+            self.errors.extend(cfg.apply_dock(d));
+            self.errors.extend(cfg.apply_mouse(d));
+            self.keep_dark("mouse taken off the dock");
+        }
+        if before.is_some() != now.is_some() {
+            system::power_log(&format!("mouse charging {before:?} -> {now:?}"));
+        }
+        let _ = self.render.send(self.cfg.clone());
     }
 
     /// The same for the keyboard brightness: 0 («ЯРКОСТЬ» off) must survive
@@ -983,6 +1035,9 @@ impl Worker {
                     next_poll = Instant::now(); // tray menu
                 }
                 self.watch_brightness();
+                if self.ticks % 2 == 1 {
+                    self.watch_charging();
+                }
                 if let Some(b) = &self.blade {
                     let _ = b.keep_alive();
                     // Painted frames fade after a key press; Synapse repeats
@@ -1059,6 +1114,7 @@ impl Worker {
                 }
                 Ok(Cmd::Quit(ack)) => {
                     self.quitting = true;
+                    self.set_charging(None);
                     self.reconcile();
                     let _ = ack.send(());
                     return;

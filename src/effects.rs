@@ -39,6 +39,35 @@ pub enum HostEffect {
     Ambient { area: AmbientArea },
     /// Battery charge as a bar, red to green.
     BatteryLevel,
+    /// Synapse's one-colour breathing, 7 s per breath.
+    Breathing { color: Rgb },
+    /// One steady colour.
+    Solid { color: Rgb },
+}
+
+/// Mouse on the dock: what Synapse shows on both for the battery level
+/// (chargingEffect in its DeviceManifest_164_0.json).
+pub fn charging(pct: u8) -> HostEffect {
+    match pct {
+        0..=24 => HostEffect::Breathing { color: Rgb(255, 0, 0) },
+        25..=49 => HostEffect::Breathing { color: Rgb(255, 0x45, 0) },
+        50..=74 => HostEffect::Breathing { color: Rgb(255, 255, 0) },
+        75..=99 => HostEffect::Breathing { color: Rgb(0, 255, 0) },
+        _ => HostEffect::Solid { color: Rgb(0, 255, 0) },
+    }
+}
+
+const BREATH_S: f32 = 7.0;
+
+/// Synapse's colour stops: dark to 25 %, up to 50 %, full to 75 %, down to 100 %.
+fn breath(t: f32) -> f32 {
+    let p = (t / BREATH_S).fract();
+    match p {
+        p if p < 0.25 => 0.0,
+        p if p < 0.5 => (p - 0.25) * 4.0,
+        p if p < 0.75 => 1.0,
+        p => (1.0 - p) * 4.0,
+    }
 }
 
 /// A key press, at the key's position in the same 0..1 space as the LEDs.
@@ -116,6 +145,12 @@ impl Renderer {
                 out.fill(boost_saturation(self.ambient));
             }
             HostEffect::BatteryLevel => battery_level(input.battery_pct, leds, out),
+            HostEffect::Breathing { color: Rgb(r, g, b) } => {
+                let k = breath(t);
+                let c = |v: u8| (v as f32 * k).round() as u8;
+                out.fill(Rgb(c(r), c(g), c(b)));
+            }
+            HostEffect::Solid { color } => out.fill(color),
         }
     }
 }
@@ -414,6 +449,18 @@ mod tests {
         assert!(full.iter().all(|&c| c == Rgb(0, 255, 0)));
         let low = render(HostEffect::BatteryLevel, &leds, &Inputs { battery_pct: 10, ..Default::default() }, 0.0);
         assert_eq!(low[0], Rgb(255, 51, 0));
+    }
+
+    #[test]
+    fn charging_breathes_slowly_in_the_colour_of_the_level() {
+        let leds = strip(3);
+        let at = |pct, s| render(charging(pct), &leds, &Inputs::default(), s)[0];
+        assert_eq!([at(10, 1.0), at(10, 4.5)], [Rgb(0, 0, 0), Rgb(255, 0, 0)]);
+        assert_eq!([at(40, 4.5), at(60, 4.5), at(80, 4.5)], [Rgb(255, 69, 0), Rgb(255, 255, 0), Rgb(0, 255, 0)]);
+        assert_eq!([at(100, 0.0), at(100, 3.0)], [Rgb(0, 255, 0); 2]); // full: steady
+        // Smooth: no jump between frames 66 ms apart, over a whole breath.
+        let k: Vec<f32> = (0..=106).map(|i| breath(i as f32 * 0.066)).collect();
+        assert!(k.windows(2).all(|w| (w[1] - w[0]).abs() < 0.05));
     }
 
     #[test]
